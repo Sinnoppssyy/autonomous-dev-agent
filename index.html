@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Autonomous Dev Agent</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 1.5rem; color: #38bdf8; }
+    .controls { display: flex; gap: 10px; margin-bottom: 20px; }
+    input { flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: white; font-size: 1rem; }
+    button { padding: 12px 18px; border-radius: 8px; border: none; font-weight: 600; cursor: pointer; }
+    .btn-send { background: #0284c7; color: white; }
+    .btn-approve { background: #16a34a; color: white; }
+    .btn-reject { background: #dc2626; color: white; }
+    #log { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; min-height: 260px; white-space: pre-wrap; line-height: 1.5; }
+    .step { color: #94a3b8; font-size: 0.9rem; margin: 6px 0; }
+    .approval-box { background: #334155; border-left: 4px solid #f59e0b; padding: 12px; margin: 12px 0; border-radius: 6px; }
+    .final { color: #e2e8f0; margin-top: 14px; padding-top: 12px; border-top: 1px solid #334155; }
+  </style>
+</head>
+<body>
+  <h1>Autonomous Dev Agent (Live SSE + HITL)</h1>
+  <div class="controls">
+    <input id="prompt" type="text" value="Check our SQL database for projects needing upgrade, and save a summary to 'status_report.md'." />
+    <button class="btn-send" onclick="sendPrompt()">Run Agent</button>
+  </div>
+  <div id="log">Ready. Click "Run Agent" to stream live execution steps...</div>
+
+  <script>
+    const sessionId = "web_session_" + Date.now();
+    const logEl = document.getElementById("log");
+
+    async function readSSEStream(response) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop();
+
+        for (const block of parts) {
+          const lines = block.split("\n");
+          let eventType = "message";
+          let dataStr = "";
+          for (const line of lines) {
+            if (line.startsWith("event: ")) eventType = line.slice(7).trim();
+            if (line.startsWith("data: ")) dataStr = line.slice(6).trim();
+          }
+          if (!dataStr) continue;
+          const payload = JSON.parse(dataStr);
+
+          if (eventType === "step") {
+            logEl.innerHTML += `<div class="step">⚙️ [${payload.node}] ${payload.status}</div>`;
+          } else if (eventType === "approval_required") {
+            const callsText = JSON.stringify(payload.pending_calls, null, 2);
+            logEl.innerHTML += `
+              <div class="approval-box" id="hitl-box">
+                <strong>⏸️ Approval Required:</strong>
+                <pre style="font-size:0.8rem; overflow-x:auto;">${callsText}</pre>
+                <button class="btn-approve" onclick="submitApproval(true)">Approve</button>
+                <button class="btn-reject" onclick="submitApproval(false)">Reject</button>
+              </div>`;
+          } else if (eventType === "done") {
+            logEl.innerHTML += `<div class="final"><strong>✅ Final Answer:</strong>\n${payload.final_answer}</div>`;
+          }
+        }
+      }
+    }
+
+    async function sendPrompt() {
+      const message = document.getElementById("prompt").value;
+      logEl.innerHTML = `<div class="step">🚀 Starting agent task...</div>`;
+      const res = await fetch("/agent/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, message })
+      });
+      await readSSEStream(res);
+    }
+
+    async function submitApproval(approved) {
+      const box = document.getElementById("hitl-box");
+      if (box) box.remove();
+      logEl.innerHTML += `<div class="step">${approved ? "✅ Approved by user. Resuming..." : "🚫 Rejected by user. Resuming..."}</div>`;
+      const res = await fetch("/agent/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, approved })
+      });
+      await readSSEStream(res);
+    }
+  </script>
+</body>
+</html>

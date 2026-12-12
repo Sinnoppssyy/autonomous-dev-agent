@@ -1,0 +1,11 @@
+services:
+  agent-api:
+    build: .
+    container_name: autonomous-dev-agent
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./workspace:/app/workspace
+    restart: unless-stopped
